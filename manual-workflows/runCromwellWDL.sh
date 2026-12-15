@@ -187,6 +187,55 @@ fi
 # start cromwell server and give it time to setup
 echo /usr/bin/java $CROMWELL_SERVER_MEM_STRING -Dconfig.file=$cromwell_config -jar $cromwell_jar server &
 /usr/bin/java $CROMWELL_SERVER_MEM_STRING -Dconfig.file=$cromwell_config -jar $cromwell_jar server &
+
+# grab the cromwell pid of the server
+CROMWELL_PID=$!
+echo "Cromwell server PID: $CROMWELL_PID"
+
+###########################################################################################
+######################### monitor cromwell memory usage ###################################
+###########################################################################################
+monitor_cromwell_memory() {
+    while kill -0 "$CROMWELL_PID" 2>/dev/null; do
+
+        echo ""
+        echo "============================================================"
+        echo "CROMWELL MEMORY REPORT: $(date '+%Y-%m-%d %H:%M:%S')"
+        echo "============================================================"
+
+        # report total process memory (RSS is physical RAM in KB)
+        ps -p "$CROMWELL_PID" -o pid=,rss=,vsz=,%mem=,etime= | \
+        awk '{
+            printf "PID: %s | RSS: %.2f GB | VSZ: %.2f GB | MEM: %s%% | Runtime: %s\n",
+            $1, $2/1048576, $3/1048576, $4, $5
+        }'
+
+        # report Java heap usage
+        if command -v jcmd >/dev/null 2>&1; then
+            echo ""
+            echo "JAVA HEAP USAGE:"
+            jcmd "$CROMWELL_PID" GC.heap_info 2>&1
+        else
+            echo "WARNING: jcmd not found; unable to report Java heap usage."
+        fi
+
+        echo "============================================================"
+        echo ""
+
+        sleep 300
+    done
+
+    echo "Cromwell server process is no longer running."
+}
+
+# start the memory monitor in the background
+monitor_cromwell_memory &
+MEM_MONITOR_PID=$!
+
+# stop the monitor when the main script exits
+trap 'kill "$MEM_MONITOR_PID" 2>/dev/null; wait "$MEM_MONITOR_PID" 2>/dev/null' EXIT
+
+
 echo sleep 60
 sleep 60
 
@@ -232,17 +281,23 @@ function save_artifacts () {
     DESTINATION_PATH=$2
     if [[ -z $WORKFLOW_ID || -z $DESTINATION_PATH ]]; then
         echo "Usage: save_artifacts WORKFLOW_ID DESTINATION_PATH"
-    elif [[ $(systemctl is-active --quiet cromwell) -ne 0 ]]; then
+        return 1
+    elif ! systemctl is-active --quiet cromwell; then
         echo "Make sure Cromwell service is active before saving.\n\n    sudo systemctl start cromwell\n"
+        return 1
     else
         if [[ ! -d $DESTINATION_PATH ]]; then
             echo "Directory $DESTINATION_PATH does not exist. Creating it..."
-            mkdir -p $DESTINATION_PATH
+            mkdir -p $DESTINATION_PATH || return 1
         fi
         python3 "$SCRIPTS_DIR/persist_artifacts.py" $DESTINATION_PATH $WORKFLOW_ID
+
+        #used to determine if save artifacts succeeded
+        return $?
     fi
 }
 save_artifacts $CROMWELL_ID $results/workflow_artifacts/
+SAVE_STATUS=$? #grab return code to check if things went well and can safely delete files
 
 
 # Define function to pull outputs (similar to save_artifacts)
@@ -251,15 +306,20 @@ function pull_outputs () {
     DESTINATION_PATH=$2
     if [[ -z $OUTPUTS_FILE || -z $DESTINATION_PATH ]]; then
         echo "Usage: pull_outs OUTPUTS_FILE DESTINATION_PATH"
+        return 1
     else
         if [[ ! -d $DESTINATION_PATH ]]; then
             echo "Directory $DESTINATION_PATH does not exist. Creating it..."
             mkdir -p $DESTINATION_PATH
         fi
         python3 "$SCRIPTS_DIR/pull_outputs.py" --outputs-file=$OUTPUTS_FILE --outputs-dir=$DESTINATION_PATH
+
+        #used to determine if pull outputs succeeded
+        return $?
     fi
 }
 pull_outputs $results/workflow_artifacts/outputs.json $results
+PULL_STATUS=$? #grab return code to check if things went well and can safely delete files
 
 #############################################################################################
 ################ with everything now done clean up after yourself ###########################
@@ -267,6 +327,9 @@ pull_outputs $results/workflow_artifacts/outputs.json $results
 
 if [ $clean == "NO" ]; then
     echo "Leaving full cromwell-executions dir and temp files in place"
+elif [[ $SAVE_STATUS -ne 0 || $PULL_STATUS -ne 0 ]]; then
+    echo "WARNING: Artifact persistence or output retrieval failed"
+    echo "Leaving full cromwell-executions dir and temp files in place" 
 else
     echo "Removing cromwell-executions dir"
     echo rm -rf $temp/cromwell-executions/$CROMWELL_NAME/$CROMWELL_ID

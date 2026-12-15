@@ -20,10 +20,10 @@ backend {
         -J ${job_name} \
         -cwd ${cwd} \
         -G compute-oncology \
-  -g /path/to/your/job_group \
+  -g /kelblek/default \
         -o /dev/null \
         -e ${err} \
-	-q general \
+	-q oncology \
         -M ${memory_kb} \
         -n ${cpu} \
         -R "select[mem>${memory_mb} && tmp>10G] span[hosts=1] rusage[mem=${memory_mb}:tmp=10G]" \
@@ -37,11 +37,11 @@ backend {
         -J ${job_name} \
         -cwd ${cwd} \
         -G compute-oncology \
-  -g /path/to/your/job_group \
+  -g /kelblek/default \
         -o /dev/null \
         -e ${err} \
         -a "docker(${docker})" \
-        -q general \
+        -q oncology \
         -M ${memory_kb} \
         -n ${cpu} \
         -R "select[mem>${memory_mb} && tmp>10G] span[hosts=1] rusage[mem=${memory_mb}:tmp=10G]" \
